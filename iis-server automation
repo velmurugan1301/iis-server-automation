@@ -1,0 +1,96 @@
+	automate iis server app pool start and stop process:
+	======================================
+	
+     Step 1: Find your pool names (app server, as Administrator):
+     ----------------------------------------------------------------------------------------
+	
+		Import-Module WebAdministration
+		Get-ChildItem IIS:\AppPools
+	
+	Step 2: Create the user (app server)
+    -----------------------------------------------------
+	
+		$pass = Read-Host "Password" -AsSecureString
+		New-LocalUser -Name "svc-jenkins-deploy" -Password $pass -PasswordNeverExpires
+		
+	Step 3: Allow only stop, start and status (app server, as Administrator)
+	-------------------------------------------------------------------------------------------------------
+	     
+	$pools = 'partnerportal-v2.tvs-e.in', 'second-pool-name'
+
+Enable-PSRemoting -Force
+$user = "$env:COMPUTERNAME\svc-jenkins-deploy"
+$m = "C:\Program Files\WindowsPowerShell\Modules\AppPoolJEA"
+New-Item "$m\RoleCapabilities" -ItemType Directory -Force
+New-ModuleManifest "$m\AppPoolJEA.psd1"
+
+$list  = "'" + ($pools -join "','") + "'"
+$param = "param([Parameter(Mandatory)][ValidateSet($list)][string]`$Name)"
+$wait  = "for (`$i=0; (Get-WebAppPoolState `$Name).Value -ne 'Stopped'; `$i++) { if (`$i -ge 60) { throw 'Pool did not stop' }; Start-Sleep 1 }"
+
+$functions = @(
+  @{ Name='Stop-MyPool';  ScriptBlock=[scriptblock]::Create("$param; if ((Get-WebAppPoolState `$Name).Value -eq 'Started') { Stop-WebAppPool `$Name }; $wait") }
+  @{ Name='Start-MyPool'; ScriptBlock=[scriptblock]::Create("$param; Start-WebAppPool `$Name") }
+  @{ Name='Get-MyPool';   ScriptBlock=[scriptblock]::Create("$param; (Get-WebAppPoolState `$Name).Value") }
+)
+
+New-PSRoleCapabilityFile "$m\RoleCapabilities\AppPoolOperator.psrc" `
+  -ModulesToImport WebAdministration `
+  -VisibleFunctions 'Stop-MyPool','Start-MyPool','Get-MyPool' `
+  -FunctionDefinitions $functions
+
+New-PSSessionConfigurationFile "$m\AppPool.pssc" -SessionType RestrictedRemoteServer `
+  -RunAsVirtualAccount `
+  -RoleDefinitions @{ $user = @{ RoleCapabilities = 'AppPoolOperator' } }
+
+Register-PSSessionConfiguration -Name AppPoolDeploy -Path "$m\AppPool.pssc" -Force
+
+if you want multiple app pool, we can use this script:
+----------------------------------------------------------------------------
+		
+		
+Unregister-PSSessionConfiguration -Name AppPoolDeploy -ErrorAction SilentlyContinue
+
+$user = "$env:COMPUTERNAME\svc-jenkins-deploy"
+$m = "C:\Program Files\WindowsPowerShell\Modules\AppPoolJEA"
+New-Item "$m\RoleCapabilities" -ItemType Directory -Force
+New-ModuleManifest "$m\AppPoolJEA.psd1"
+
+$param = "param([Parameter(Mandatory)][string]`$Name); if ((Get-Content '$m\pools.txt') -notcontains `$Name) { throw 'Pool not allowed' }"
+$stopWait  = "for (`$i=0; (Get-WebAppPoolState `$Name).Value -ne 'Stopped'; `$i++) { if (`$i -ge 60) { throw 'Pool did not stop' }; Start-Sleep 1 }"
+$startWait = "for (`$i=0; (Get-WebAppPoolState `$Name).Value -ne 'Started'; `$i++) { if (`$i -ge 60) { throw 'Pool did not start' }; Start-Sleep 1 }"
+
+$functions = @(
+  @{ Name='Stop-MyPool';  ScriptBlock=[scriptblock]::Create("$param; if ((Get-WebAppPoolState `$Name).Value -eq 'Started') { Stop-WebAppPool `$Name }; $stopWait") }
+  @{ Name='Start-MyPool'; ScriptBlock=[scriptblock]::Create("$param; Start-WebAppPool `$Name; $startWait") }
+  @{ Name='Get-MyPool';   ScriptBlock=[scriptblock]::Create("$param; (Get-WebAppPoolState `$Name).Value") }
+)
+
+New-PSRoleCapabilityFile "$m\RoleCapabilities\AppPoolOperator.psrc" `
+  -ModulesToImport WebAdministration `
+  -VisibleFunctions 'Stop-MyPool','Start-MyPool','Get-MyPool' `
+  -FunctionDefinitions $functions
+
+New-PSSessionConfigurationFile "$m\AppPool.pssc" -SessionType RestrictedRemoteServer `
+  -RunAsVirtualAccount `
+  -RoleDefinitions @{ $user = @{ RoleCapabilities = 'AppPoolOperator' } }
+
+Register-PSSessionConfiguration -Name AppPoolDeploy -Path "$m\AppPool.pssc" -Force
+	
+	iis server add app pool:-
+	-----------------------------------
+		
+	C:\Program Files\WindowsPowerShell\Modules\AppPoolJEA\pool.txt
+	
+								or using this command
+	
+	 Add-Content "C:\Program Files\WindowsPowerShell\Modules\AppPoolJEA\pools.txt" 'parking-developer'
+	 
+	 
+we can text from jenkins server:-
+------------------------------------------------
+Your firewall must allow port 5985 from the Jenkins server.
+->	Set-Item WSMan:\localhost\Client\TrustedHosts -Value "<app-server-ipaddress>" -Concatenate -Force
+	
+$cred = Get-Credential   # APPSERVERNAME\svc-jenkins-deploy
+Invoke-Command -ComputerName <app-server-ipaddress> -Credential $cred -ConfigurationName AppPoolDeploy -ScriptBlock { Get-MyPool -Name 'partnerportal-v2.tvs-e.in' }
